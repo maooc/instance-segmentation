@@ -125,9 +125,36 @@ class Predictor(DefaultPredictor):
     def __init__(self):
         self.config = self.setup_predictor_config()
         super().__init__(self.config)
+        # 初始化 autocast，启用 FP16 半精度推理
+        # 在支持 Tensor Core 的 GPU（如 T4, RTX 系列）上可获得显著性能提升
+        self.amp_enabled = torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 7
 
     def create_outputs(self, color_image):
         self.outputs = self(color_image)
+    
+    @torch.no_grad()
+    def __call__(self, original_image):
+        """
+        重写 __call__ 方法以支持 FP16 半精度推理
+        Args:
+            original_image (np.ndarray): an image of shape (H, W, C) (in BGR order).
+        Returns:
+            predictions (dict): the output of the model
+        """
+        # 应用图像预处理
+        if self.input_format == "RGB":
+            original_image = original_image[:, :, ::-1]
+        height, width = original_image.shape[:2]
+        image = self.transform_gen.get_transform(original_image).apply_image(original_image)
+        image = torch.as_tensor(image.astype("float32").transpose(2, 0, 1))
+
+        inputs = {"image": image, "height": height, "width": width}
+        
+        # 使用 autocast 进行 FP16 推理
+        with torch.cuda.amp.autocast(enabled=self.amp_enabled):
+            predictions = self.model([inputs])[0]
+        
+        return predictions
 
     def setup_predictor_config(self):
         """
@@ -165,16 +192,16 @@ class Predictor(DefaultPredictor):
         masks = predictions.pred_masks.cpu().numpy()
         masks = [GenericMask(x, v.output.height, v.output.width) for x in masks]
 
-        boxes_list = boxes.tensor.tolist()
-        scores_list = scores.tolist()
-        class_list = classes.tolist()
-
-        for i in range(len(scores_list)):
-            boxes_list[i].append(scores_list[i])
-            boxes_list[i].append(class_list[i])
+        # 优化：在 GPU 上直接进行 tensor 拼接，然后一次性转移到 CPU 并转换为 numpy
+        # 避免频繁跨越 C++/Python 边界和逐元素拷贝
+        boxes_list = torch.cat([
+            boxes.tensor, 
+            scores.unsqueeze(1), 
+            classes.unsqueeze(1).float()
+        ], dim=1).cpu().numpy()
         
-
-        boxes_list = np.array(boxes_list)
+        scores_list = scores.cpu().numpy()
+        class_list = classes.cpu().numpy()
 
         return (masks, boxes, boxes_list, labels, scores_list, class_list)    
 
