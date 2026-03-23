@@ -127,7 +127,8 @@ class Predictor(DefaultPredictor):
         super().__init__(self.config)
 
     def create_outputs(self, color_image):
-        self.outputs = self(color_image)
+        with torch.cuda.amp.autocast():
+            self.outputs = self(color_image)
 
     def setup_predictor_config(self):
         """
@@ -147,6 +148,7 @@ class Predictor(DefaultPredictor):
     def format_results(self, class_names):
         """
         Format results so they can be used by overlay_instances function
+        Optimized: Use vectorized tensor operations instead of Python loops
         """
         predictions = self.outputs['instances']
         boxes = predictions.pred_boxes if predictions.has("pred_boxes") else None
@@ -165,16 +167,13 @@ class Predictor(DefaultPredictor):
         masks = predictions.pred_masks.cpu().numpy()
         masks = [GenericMask(x, v.output.height, v.output.width) for x in masks]
 
-        boxes_list = boxes.tensor.tolist()
-        scores_list = scores.tolist()
-        class_list = classes.tolist()
-
-        for i in range(len(scores_list)):
-            boxes_list[i].append(scores_list[i])
-            boxes_list[i].append(class_list[i])
+        boxes_tensor = boxes.tensor
+        scores_tensor = scores.unsqueeze(1)
+        classes_tensor = classes.unsqueeze(1).float()
         
-
-        boxes_list = np.array(boxes_list)
+        boxes_list = torch.cat([boxes_tensor, scores_tensor, classes_tensor], dim=1).cpu().numpy()
+        scores_list = scores.cpu().tolist()
+        class_list = classes.cpu().tolist()
 
         return (masks, boxes, boxes_list, labels, scores_list, class_list)    
 
