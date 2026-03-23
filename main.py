@@ -144,6 +144,13 @@ class Predictor(DefaultPredictor):
 
         return cfg
 
+    def __call__(self, original_image):
+        """
+        Override __call__ to enable FP16 (half precision) inference using torch.cuda.amp
+        """
+        with torch.cuda.amp.autocast(enabled=torch.cuda.is_available()):
+            return super().__call__(original_image)
+
     def format_results(self, class_names):
         """
         Format results so they can be used by overlay_instances function
@@ -165,16 +172,10 @@ class Predictor(DefaultPredictor):
         masks = predictions.pred_masks.cpu().numpy()
         masks = [GenericMask(x, v.output.height, v.output.width) for x in masks]
 
-        boxes_list = boxes.tensor.tolist()
-        scores_list = scores.tolist()
-        class_list = classes.tolist()
-
-        for i in range(len(scores_list)):
-            boxes_list[i].append(scores_list[i])
-            boxes_list[i].append(class_list[i])
-        
-
-        boxes_list = np.array(boxes_list)
+        boxes_tensor = boxes.tensor
+        scores_unsqueezed = scores.unsqueeze(1)
+        classes_unsqueezed = classes.unsqueeze(1).float()
+        boxes_list = torch.cat([boxes_tensor, scores_unsqueezed, classes_unsqueezed], dim=1).cpu().numpy()
 
         return (masks, boxes, boxes_list, labels, scores_list, class_list)    
 
